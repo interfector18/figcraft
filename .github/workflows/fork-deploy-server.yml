@@ -1,0 +1,50 @@
+# Fork only: test and build figcraft-server from the `accounts` branch, then hand the binary to a
+# deploy host over SSH. Everything about the host comes from repository secrets:
+#   DEPLOY_HOST         host name or address
+#   DEPLOY_USER         SSH user (its key runs a forced command that installs stdin as the binary,
+#                       restarts the service and rolls back if the health check fails)
+#   DEPLOY_SSH_KEY      private key for that user
+#   DEPLOY_KNOWN_HOSTS  the host's known_hosts line(s)
+name: Fork deploy server
+
+on:
+  push:
+    branches: [accounts]
+  workflow_dispatch:
+
+concurrency:
+  group: fork-deploy-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.repository != 'storytold/figcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Test
+        run: cargo test --locked -p figcraft-collab-net -p figcraft-server
+      - name: Build
+        run: cargo build --release --locked -p figcraft-server
+      - name: Deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" < target/release/figcraft-server
