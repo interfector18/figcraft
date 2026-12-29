@@ -504,6 +504,7 @@ are errors):
 | `team_files` | (none) | The [team list](#the-team-list): everyone who reaches the server sees the files shared from it now and opens them with this access, `edit`, `comment` or `view` |
 | `team_publish` | false | Everyone who reaches the server publishes without the key, straight to the team list, and those files never expire ([a workspace for the team](#a-workspace-for-the-team)); needs `team_files = "edit"`, refused with `open_publish` |
 | `web_url` | (none) | Where your browser build is served (`https://figcraft.example.com/app/`): the team list's browser links and [embed codes](#embedding-a-file-in-another-page) point there |
+| `trust_remote_user` | false | Believe the trusted proxy's `Remote-User` and `Remote-Name` headers ([behind a sign-in proxy](#behind-a-sign-in-proxy)); needs `trusted_proxy` |
 
 Each key can also come from the environment, as `FIGCRAFT_SERVER_` and the key in capitals
 (`public_url` is `FIGCRAFT_SERVER_PUBLIC_URL`, `max_file_mb` is `FIGCRAFT_SERVER_MAX_FILE_MB`):
@@ -618,6 +619,22 @@ self-signed certificate, such as Caddy's `tls internal`), set the environment va
 trusted in addition to the others. `FIGCRAFT_NO_SYSTEM_ROOTS=1` leaves the operating system's
 store out. There is no way to skip the check: a certificate that has expired, is for
 another name or comes from an unknown authority is refused, and the app says which.
+
+## Behind a sign-in proxy
+
+A sign-in proxy (Authelia, oauth2-proxy and the like) in front of the server can tell it who each
+person is: set `trust_remote_user = true` beside `trusted_proxy`. A connection from the trusted
+proxy that carries one `Remote-User` header (and optionally `Remote-Name`, its display name) joins a
+file under that name: their cursor and the people list show it, whatever name their app sends, and
+they can't rename themselves in the session. Connections without the header (a script on the
+server's machine, through an SSH tunnel) go on as before.
+
+- **The proxy must set the headers itself.** It has to overwrite any `Remote-User` or
+  `Remote-Name` a client sends, on every request it forwards (nginx's `auth_request` with
+  `proxy_set_header Remote-User $user;` does), and nothing but the proxy may reach the server's
+  port. Otherwise anyone can claim any name.
+- **What it doesn't do yet.** Access is still by share link: the name is who someone is, not
+  what they may open. Comments still carry the author name the app writes.
 
 ## Running a public server
 

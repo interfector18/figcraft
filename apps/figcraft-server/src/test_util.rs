@@ -119,6 +119,19 @@ impl Raw {
         Raw(tungstenite::client::client(format!("ws://{addr}/"), s).unwrap().0)
     }
 
+    /// Connect with extra request headers (what a proxy in front adds).
+    pub fn connect_with(addr: SocketAddr, headers: &[(&str, &str)]) -> Raw {
+        use tungstenite::client::IntoClientRequest as _;
+        let s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut req = format!("ws://{addr}/").into_client_request().unwrap();
+        for (name, value) in headers {
+            let name = tungstenite::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            req.headers_mut().append(name, tungstenite::http::HeaderValue::from_bytes(value.as_bytes()).unwrap());
+        }
+        Raw(tungstenite::client::client(req, s).unwrap().0)
+    }
+
     pub fn send(&mut self, m: &ClientMsg) {
         self.0.send(Message::Binary(Bytes::from(message::encode(m).unwrap()))).unwrap();
     }

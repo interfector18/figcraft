@@ -42,6 +42,10 @@ pub struct NetLimits {
     /// connections from this address, or this range of addresses, are believed (the header is
     /// anyone's to forge).
     pub trusted_proxy: Option<ProxyRange>,
+    /// Believe the trusted proxy's `Remote-User` and `Remote-Name` headers (a sign-in proxy in
+    /// front, which sets them and drops what a client sends): a joined person is shown by that
+    /// name and can't rename themselves. Off by default; only with `trusted_proxy`.
+    pub trust_remote_user: bool,
     /// Bytes queued for one client before it counts as stuck (one message always fits an empty
     /// queue), for one block of addresses (an IPv4 address, an IPv6 /48), and for every client
     /// together (a broadcast counted once; past it the biggest consumer is dropped).
@@ -81,6 +85,7 @@ impl Default for NetLimits {
             write_timeout: Duration::from_secs(10),
             max_per_address: 0,
             trusted_proxy: None,
+            trust_remote_user: false,
             max_queued_bytes: 160 << 20,
             max_queued_block: usize::MAX,
             max_queued_total: usize::MAX,

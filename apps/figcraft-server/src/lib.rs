@@ -127,6 +127,8 @@ mod plugin_team_library_tests;
 #[cfg(test)]
 mod public_tests;
 #[cfg(test)]
+mod remote_user_tests;
+#[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod store_tests;

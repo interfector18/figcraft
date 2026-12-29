@@ -1,6 +1,6 @@
 use super::hosting::{Open, spawn};
 use super::limits::{Counted, PerAddress, ip_key};
-use super::queue::{Blocks, HubIn, InFlight, Line, Out, wide_block};
+use super::queue::{Blocks, HubIn, InFlight, Line, Out, Person, wide_block};
 use super::{
     Arc, AtomicBool, AtomicUsize, Bucket, Bytes, ClientMsg, CloseCode, CloseFrame, Duplex, Duration, ErrorResponse, Instant, IpAddr, Message, Meter,
     NetLimits, Ordering, Read, Readers, Receiver, RecvTimeoutError, Request, Response, Role, Sender, ServerMsg, SocketAddr, TcpListener, TcpStream,
@@ -77,6 +77,29 @@ fn forwarded_for(req: &Request) -> Option<IpAddr> {
     let last = req.headers().get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?;
     let entry = last.rsplit(',').next()?.trim();
     entry.parse::<IpAddr>().ok().or_else(|| entry.parse::<SocketAddr>().ok().map(|a| a.ip()))
+}
+
+/// Longest account or display name a sign-in proxy may give, in characters.
+const MAX_PERSON: usize = 128;
+
+/// One sign-in header's value, when it is usable: a single, non-empty line of at most
+/// [`MAX_PERSON`] characters (a repeated header is refused: the proxy sets exactly one).
+fn person_header(req: &Request, name: &str) -> Option<String> {
+    let mut all = req.headers().get_all(name).iter();
+    let value = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    // UTF-8, not only ASCII: display names carry accents.
+    let value = std::str::from_utf8(value.as_bytes()).ok()?.trim();
+    (!value.is_empty() && value.chars().count() <= MAX_PERSON && !value.chars().any(char::is_control)).then(|| value.to_string())
+}
+
+/// Who a trusted sign-in proxy says the client is: `Remote-User`, shown as `Remote-Name` when given.
+fn remote_person(req: &Request) -> Option<Person> {
+    let user = person_header(req, "remote-user")?;
+    let name = person_header(req, "remote-name").unwrap_or_else(|| user.clone());
+    Some(Person { user, name })
 }
 
 /// What every connection shares: the count per address, the bytes queued for all of them and the
@@ -262,11 +285,15 @@ fn serve(mut stream: TcpStream, conn: u64, hub: &Sender<HubIn>, limits: NetLimit
     rd.read_until(Some(hello_deadline));
     let cfg = config(limits.max_client_message);
     let mut forwarded = None;
+    let mut person = None;
     // The handshake callback's type is tungstenite's (its error is an HTTP response).
     #[allow(clippy::result_large_err)]
     let read_client = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         if proxied {
             forwarded = forwarded_for(req);
+            if limits.trust_remote_user {
+                person = remote_person(req);
+            }
         }
         Ok(resp)
     };
@@ -361,8 +388,9 @@ fn serve(mut stream: TcpStream, conn: u64, hub: &Sender<HubIn>, limits: NetLimit
                     end(Some(BUSY));
                 } else {
                     let (admitted, verdict) = sync_channel(1);
-                    let opened =
-                        sock.try_clone().is_ok_and(|s| hub.send(HubIn::Open { conn, ip, first, out: out.clone(), sock: s, bytes, admitted }).is_ok());
+                    let opened = sock.try_clone().is_ok_and(|s| {
+                        hub.send(HubIn::Open { conn, ip, person: person.clone(), first, out: out.clone(), sock: s, bytes, admitted }).is_ok()
+                    });
                     // Nothing more is read until the hub took the connection in (its token checked):
                     // only then may it send messages of the full size.
                     if opened && verdict.recv().is_ok() && ws.get_ref().set_read_timeout(Some(idle)).is_ok() {

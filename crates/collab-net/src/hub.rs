@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use figcraft_collab::message::{
     self, Access, Admin, AdminReply, ClientMsg, Hello, HostInfo, LibraryReply, LibraryReq, Manage, OpenHosting, OpenLibrary, OpenPlugins, PROTOCOL,
-    PluginReply, PluginReq, Presence, Resolve, ResolveTeam, ServerMsg, reads_hosting,
+    PluginReply, PluginReq, Presence, Resolve, ResolveTeam, ServerMsg, Signal, reads_hosting,
 };
 use figcraft_collab::{Outgoing, Server};
 use figcraft_engine::live::{Event, MAX_NAME, PEOPLE, sanitize};
@@ -61,7 +61,7 @@ pub use limits::{Admission, Block, ip_blocks, ip_key};
 pub use queue::wide_block;
 #[cfg(test)]
 use queue::{BlockUse, Blocks};
-use queue::{Charges, HubIn, InFlight, Line, Out, Push};
+use queue::{Charges, HubIn, InFlight, Line, Out, Person, Push};
 
 /// Most messages the hub handles before it sends what they produced (bounds the delay a burst
 /// adds).
@@ -71,7 +71,8 @@ const BURST: usize = 256;
 enum Kind {
     /// In `file`'s session as client `id`, through link `link`; `notices`: its client reads
     /// [`ServerMsg::LibraryPublished`].
-    Joined { file: String, id: u32, link: Option<String>, notices: bool },
+    /// `named`: a sign-in proxy named them, so they keep that name.
+    Joined { file: String, id: u32, link: Option<String>, notices: bool, named: bool },
     /// Managing the server's files; `comments`: its client reads comment links; `expiry`: link
     /// expiry (`message::LINK_EXPIRY`).
     Managing { comments: bool, expiry: bool },
@@ -90,6 +91,8 @@ struct Pending {
     out: Line,
     sock: TcpStream,
     ip: IpAddr,
+    /// Who the sign-in proxy says it is, when it is believed.
+    person: Option<Person>,
     /// Told when it is taken in.
     admitted: SyncSender<()>,
 }
@@ -218,7 +221,7 @@ impl<B: Backend> Hub<B> {
 
     fn handle(&mut self, m: HubIn) {
         match m {
-            HubIn::Open { conn, ip, first, out, sock, bytes, admitted } => {
+            HubIn::Open { conn, ip, person, first, out, sock, bytes, admitted } => {
                 self.in_flight.give(bytes);
                 // The operator (with the server key) gets in from anywhere; everyone else is
                 // checked (blocked addresses, connection rates).
@@ -227,7 +230,7 @@ impl<B: Backend> Hub<B> {
                     log::info!("event=refused ip={ip} reason={why:?}");
                     return refuse(&out, &why);
                 }
-                let c = Pending { out, sock, ip, admitted };
+                let c = Pending { out, sock, ip, person, admitted };
                 match first {
                     ClientMsg::Hello(hello) => self.join(conn, hello, c),
                     ClientMsg::Manage(m) => self.manage(conn, &m, c),
@@ -287,6 +290,8 @@ impl<B: Backend> Hub<B> {
                 let error = self.backend.report(&file, link.as_deref(), ip, reason).err();
                 self.answer(conn, &ServerMsg::Reported { error });
             }
+            // Someone a sign-in proxy named keeps that name.
+            Some(Kind::Joined { named: true, .. }) if matches!(&msg, ClientMsg::Signal(s) if s.kind == Signal::NAME) => {}
             Some(Kind::Joined { file, id, .. }) => {
                 let (file, id) = (file.clone(), *id);
                 self.client_message(&file, id, msg, Some(bytes));
@@ -423,7 +428,8 @@ impl<B: Backend> Hub<B> {
         let taken: Vec<&str> = room.server.peers().map(|p| p.color.as_str()).collect();
         let color = PEOPLE.iter().find(|c| !taken.contains(c)).copied().unwrap_or(PEOPLE[taken.len() % PEOPLE.len()]);
         hello.color = color.to_string();
-        hello.name = match clean_name(&hello.name) {
+        let named = c.person.is_some();
+        hello.name = match c.person.as_ref().map_or_else(|| clean_name(&hello.name), |p| clean_name(&p.name)) {
             n if n.is_empty() => {
                 room.guests += 1;
                 format!("Guest {}", room.guests)
@@ -450,7 +456,7 @@ impl<B: Backend> Hub<B> {
                 let _ = c.admitted.try_send(());
                 self.conns.insert(
                     conn,
-                    Conn { out: c.out, sock: c.sock, kind: Kind::Joined { file: file.clone(), id, link: admission.link, notices }, ip: c.ip },
+                    Conn { out: c.out, sock: c.sock, kind: Kind::Joined { file: file.clone(), id, link: admission.link, notices, named }, ip: c.ip },
                 );
                 self.queue(&file, more);
             }

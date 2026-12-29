@@ -195,12 +195,24 @@ impl InFlight {
     }
 }
 
+/// Who a connection's sign-in proxy says it is (`Remote-User`, `Remote-Name`): only from the
+/// trusted proxy, with `trust_remote_user` on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Person {
+    /// The stable account name.
+    pub(super) user: String,
+    /// How they are shown (the account name when the proxy gives none).
+    pub(super) name: String,
+}
+
 pub(super) enum HubIn {
     /// A connection's first message (`Hello`, `Manage`, `OpenLibrary`, `OpenPlugins`,
     /// `OpenHosting` or `Resolve`) and its client's address ([`ip_key`]).
     Open {
         conn: u64,
         ip: IpAddr,
+        /// Who the sign-in proxy says it is, when it is believed.
+        person: Option<Person>,
         first: ClientMsg,
         out: Line,
         sock: TcpStream,

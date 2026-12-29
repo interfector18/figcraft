@@ -59,6 +59,10 @@ pub struct Config {
     /// The reverse proxy in front of the server (`127.0.0.1` for Caddy or nginx on the same
     /// machine): only its `X-Forwarded-For` is believed.
     pub trusted_proxy: Option<String>,
+    /// Believe the trusted proxy's `Remote-User` and `Remote-Name` headers: a sign-in proxy in
+    /// front (Authelia, oauth2-proxy) names each person, who is shown by that name and can't
+    /// rename themselves. Needs `trusted_proxy`, and a proxy that overwrites those headers.
+    pub trust_remote_user: bool,
     /// Files published without the key are deleted after this many days without anyone opening
     /// them (0: kept; fractions allowed).
     pub idle_days: f64,
@@ -107,6 +111,7 @@ impl Default for Config {
             operator_contact: String::new(),
             terms_url: String::new(),
             trusted_proxy: None,
+            trust_remote_user: false,
             idle_days: 30.0,
             max_total_mb: 10_240,
             max_files_per_ip: 20,
@@ -120,6 +125,16 @@ impl Default for Config {
             web_url: String::new(),
         }
     }
+}
+
+/// Set `key` from its environment variable (`FIGCRAFT_SERVER_` and `name` in capitals) where that
+/// is set and not empty.
+fn env_value<T: EnvValue + ?Sized>(var: &impl Fn(&str) -> Option<String>, name: &str, key: &mut T) -> Result<(), String> {
+    let name = format!("FIGCRAFT_SERVER_{}", name.to_ascii_uppercase());
+    if let Some(value) = var(&name).filter(|v| !v.trim().is_empty()) {
+        key.set(value.trim()).map_err(|what| format!("`{name}` must be {what}, not `{value}`"))?;
+    }
+    Ok(())
 }
 
 impl Config {
@@ -138,12 +153,7 @@ impl Config {
             ($($key:ident),+ $(,)?) => {{
                 // Every key and no `..`: a key left out of the list below doesn't compile here.
                 let Config { $($key),+ } = self;
-                $(
-                    let name = concat!("FIGCRAFT_SERVER_", stringify!($key)).to_ascii_uppercase();
-                    if let Some(value) = var(&name).filter(|v| !v.trim().is_empty()) {
-                        EnvValue::set($key, value.trim()).map_err(|what| format!("`{name}` must be {what}, not `{value}`"))?;
-                    }
-                )+
+                $(env_value(&var, stringify!($key), $key)?;)+
             }};
         }
         from_env!(
@@ -165,6 +175,7 @@ impl Config {
             operator_contact,
             terms_url,
             trusted_proxy,
+            trust_remote_user,
             idle_days,
             max_total_mb,
             max_files_per_ip,
@@ -283,7 +294,10 @@ impl Config {
     pub fn check(&self) -> Result<(), String> {
         self.addr()?;
         self.public()?;
-        self.proxy()?;
+        let proxy = self.proxy()?;
+        if self.trust_remote_user && proxy.is_none() {
+            return Err("`trust_remote_user` needs `trusted_proxy`: only the sign-in proxy's headers may be believed".into());
+        }
         self.team()?;
         self.web()?;
         if self.team_publish && (self.open_publish || self.team()? != Some(Access::Edit)) {
@@ -409,7 +423,12 @@ impl Config {
     /// client and for everyone and those waiting for the hub are bounded, one-shot requests leave
     /// an eighth of the connections to sessions and are dropped after 20 idle seconds.
     pub fn net(&self) -> NetLimits {
-        let base = NetLimits { max_connections: self.max_connections, trusted_proxy: self.proxy().ok().flatten(), ..NetLimits::default() };
+        let base = NetLimits {
+            max_connections: self.max_connections,
+            trusted_proxy: self.proxy().ok().flatten(),
+            trust_remote_user: self.trust_remote_user,
+            ..NetLimits::default()
+        };
         if !self.open_publish {
             let max = base.max_client_message.max(self.open_message());
             return NetLimits { max_client_message: max, max_queued_bytes: base.max_queued_bytes.max(max.saturating_add(1 << 20)), ..base };
