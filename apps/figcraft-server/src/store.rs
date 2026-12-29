@@ -9,6 +9,7 @@
 //! <data>/files/<id>/links.json   share links: id, access, label, created, SHA-256 of the token,
 //!                                a join code's hash and wrapped token (see `codes`), and a team
 //!                                link's token (see `team`)
+//! <data>/files/<id>/people.json  who is let in by name and with what access (see `people`)
 //! <data>/files/<id>/snapshot.bin the session state at the last compaction
 //! <data>/files/<id>/log.bin      what changed since (see `disk`)
 //! <data>/files/<id>/library-<version>.bin  its team library, when one was published (a `.figcraft`
@@ -44,7 +45,7 @@ use figcraft_collab::message::{
     LibraryReq, LinkInfo, MAX_OWNED, NewLink, OwnedFile, PluginReply, PluginReq, ReportInfo, Usage, WeekActions,
 };
 use figcraft_collab::{Change, NodeId, Replica, Server, same_secret};
-use figcraft_collab_net::hub::{Admission, Backend, Closing, Handled, OpenFile, ip_blocks, ip_key};
+use figcraft_collab_net::hub::{Admission, Backend, Closing, Handled, OpenFile, Person, ip_blocks, ip_key};
 use figcraft_collab_net::token;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -59,6 +60,7 @@ mod files;
 mod journal;
 mod library;
 mod links;
+pub(crate) mod people;
 pub(crate) mod team;
 
 pub use library::library_name;
@@ -159,6 +161,9 @@ pub struct HostingConfig {
     pub team_publish: bool,
     /// Where the browser build is served (`web_url`; empty: not said).
     pub web: String,
+    /// People are let into files by name, behind a sign-in proxy (`people_access`): each person's
+    /// team list shows only those files.
+    pub people: bool,
 }
 
 impl Default for HostingConfig {
@@ -176,6 +181,7 @@ impl Default for HostingConfig {
             team: None,
             team_publish: false,
             web: String::new(),
+            people: false,
         }
     }
 }
@@ -302,6 +308,8 @@ fn is_branch_journal(j: &figcraft_collab::Journal) -> bool {
 struct Entry {
     meta: Meta,
     links: Vec<Link>,
+    /// Who is let in by name (`people_access`, [`people`]).
+    people: Vec<people::Grant>,
     /// Open: its log.
     log: Option<Log>,
     /// Its snapshot's and log's bytes on disk (what was written; pending records not yet).
@@ -627,7 +635,7 @@ impl Store {
     /// A file folder's description and links, after checking its snapshot and log. Leftover
     /// temporary files (writes cut short) are removed.
     fn check(&self, path: &Path) -> Result<Entry, String> {
-        for name in [SNAPSHOT, LOG, META, LINKS, USAGE, ACTIONS, ASSET_ACTIONS] {
+        for name in [SNAPSHOT, LOG, META, LINKS, people::PEOPLE, USAGE, ACTIONS, ASSET_ACTIONS] {
             let tmp = disk::temp_of(&path.join(name));
             if tmp.exists() {
                 let _ = fs::remove_file(&tmp);
@@ -654,7 +662,13 @@ impl Store {
         }
         let bytes = [SNAPSHOT, LOG].iter().filter_map(|n| fs::metadata(path.join(n)).ok()).map(|m| m.len()).sum();
         let opened_written = meta.opened;
-        Ok(Entry { meta, links, log: None, bytes, forced: 0, parked: None, opened_written })
+        // Only a server that lets people in by name ever writes it.
+        let people = match disk::read_capped(&path.join(people::PEOPLE), 1 << 20) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} is damaged ({e})", people::PEOPLE))?,
+            Err(_) if !path.join(people::PEOPLE).exists() => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Entry { meta, links, people, log: None, bytes, forced: 0, parked: None, opened_written })
     }
 
     /// The server key (for managing files).

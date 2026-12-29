@@ -63,6 +63,10 @@ pub struct Config {
     /// front (Authelia, oauth2-proxy) names each person, who is shown by that name and can't
     /// rename themselves. Needs `trusted_proxy`, and a proxy that overwrites those headers.
     pub trust_remote_user: bool,
+    /// Let people into files by name (`figcraft-server people`): each person the sign-in proxy
+    /// names sees only the files they or their groups are let into, on their team list. Needs
+    /// `trust_remote_user`; not with `team_files`.
+    pub people_access: bool,
     /// Files published without the key are deleted after this many days without anyone opening
     /// them (0: kept; fractions allowed).
     pub idle_days: f64,
@@ -112,6 +116,7 @@ impl Default for Config {
             terms_url: String::new(),
             trusted_proxy: None,
             trust_remote_user: false,
+            people_access: false,
             idle_days: 30.0,
             max_total_mb: 10_240,
             max_files_per_ip: 20,
@@ -176,6 +181,7 @@ impl Config {
             terms_url,
             trusted_proxy,
             trust_remote_user,
+            people_access,
             idle_days,
             max_total_mb,
             max_files_per_ip,
@@ -298,6 +304,11 @@ impl Config {
         if self.trust_remote_user && proxy.is_none() {
             return Err("`trust_remote_user` needs `trusted_proxy`: only the sign-in proxy's headers may be believed".into());
         }
+        if self.people_access && (!self.trust_remote_user || self.team()?.is_some() || self.open_publish) {
+            return Err(
+                "`people_access` needs `trust_remote_user`, and a server without `team_files` that isn't open to the public (`open_publish`)".into(),
+            );
+        }
         self.team()?;
         self.web()?;
         if self.team_publish && (self.open_publish || self.team()? != Some(Access::Edit)) {
@@ -373,6 +384,7 @@ impl Config {
                 team: self.team().ok().flatten(),
                 team_publish: self.team_publish,
                 web: self.web().unwrap_or_default(),
+                people: self.people_access,
                 abuse: AbuseConfig {
                     open: self.open_publish,
                     connects_per_minute: self.connects_per_minute,

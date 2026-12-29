@@ -198,11 +198,13 @@ impl InFlight {
 /// Who a connection's sign-in proxy says it is (`Remote-User`, `Remote-Name`): only from the
 /// trusted proxy, with `trust_remote_user` on.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Person {
+pub struct Person {
     /// The stable account name.
-    pub(super) user: String,
+    pub user: String,
     /// How they are shown (the account name when the proxy gives none).
-    pub(super) name: String,
+    pub name: String,
+    /// The groups the proxy says they are in (`Remote-Groups`, comma-separated).
+    pub groups: Vec<String>,
 }
 
 pub(super) enum HubIn {

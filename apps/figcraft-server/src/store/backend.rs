@@ -1,8 +1,9 @@
 use super::journal::flush_log;
+use super::people::{NOT_LET_IN, access_of, covers};
 use super::team::team_admits;
 use super::{
     Access, Action, Admin, AdminReply, Admission, BUSY_ADMIN, BUSY_DOWNLOADS, Backend, ClientMsg, Closing, Handled, HostInfo, IpAddr, LibraryReply,
-    LibraryReq, OpenFile, PluginReply, PluginReq, Server, Store, disk, hash, now, same_secret,
+    LibraryReq, OpenFile, Person, PluginReply, PluginReq, Server, Store, disk, hash, now, same_secret,
 };
 
 /// Whether `req` changes the server's files (a write, a removal or a join code's stretching):
@@ -19,6 +20,7 @@ fn changes_files(req: &Admin) -> bool {
             | Admin::RemovePeer { .. }
             | Admin::Team
             | Admin::Web
+            | Admin::People { .. }
     )
 }
 
@@ -39,10 +41,19 @@ impl Store {
 
 impl Backend for Store {
     fn admit(&mut self, file: &str, token: &str) -> Result<Admission, String> {
-        let (team, today) = (self.cfg.hosting.team, self.today());
+        self.admit_person(file, token, None)
+    }
+
+    fn admit_person(&mut self, file: &str, token: &str, person: Option<&Person>) -> Result<Admission, String> {
+        let (team, people, today) = (self.cfg.hosting.team, self.cfg.hosting.people, self.today());
         let entry = self.entry(file)?;
-        let link = Self::link_of(entry, token).filter(|&i| team_admits(team, entry, i, today)).and_then(|i| entry.links.get(i));
+        let link = Self::link_of(entry, token).filter(|&i| team_admits(team, people, entry, i, today)).and_then(|i| entry.links.get(i));
         let l = link.ok_or("this link isn't valid (it may have been revoked)")?;
+        // A team link of a server that lets people in by name opens only for someone let in with
+        // at least its access.
+        if people && l.team.is_some() && !person.and_then(|p| access_of(entry, p)).is_some_and(|has| covers(has, l.access)) {
+            return Err(NOT_LET_IN.into());
+        }
         match l.expired(today) {
             Some(why) => Err(why),
             None => Ok(Admission { access: l.access, link: Some(l.id.clone()) }),
@@ -277,6 +288,13 @@ impl Backend for Store {
             Admin::Owned { files } => self.owned(&files).into(),
             Admin::Team => self.team(open).into(),
             Admin::Web => AdminReply::Web { web: self.cfg.hosting.web.clone() }.into(),
+            Admin::People { file } => self.people(&file).into(),
+            Admin::Grant { file, who, access } => match self.grant(&file, &who, access) {
+                Ok(gone) => {
+                    Handled { reply: AdminReply::Done, revoked: gone.into_iter().map(|l| (file.clone(), l)).collect(), removed: None, blocked: None }
+                }
+                Err(e) => failed(e),
+            },
             // The hub removes people itself (it knows who is connected); it never asks the store.
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
             Admin::Remove { file } => {
@@ -341,8 +359,23 @@ impl Backend for Store {
         self.resolve_code(ip, code)
     }
 
-    fn resolve_team(&mut self, _ip: IpAddr, file: &str) -> Result<String, String> {
+    fn resolve_team(&mut self, ip: IpAddr, file: &str) -> Result<String, String> {
+        self.resolve_team_for(ip, None, file)
+    }
+
+    fn resolve_team_for(&mut self, _ip: IpAddr, person: Option<&Person>, file: &str) -> Result<String, String> {
+        if self.cfg.hosting.people {
+            return self.team_link_of(person, file);
+        }
         self.team_link(file).map(|l| l.token)
+    }
+
+    fn hosted_by(&mut self, ip: IpAddr, owns: Option<&str>, person: Option<&Person>, req: Admin, open: &dyn Fn(&str) -> Option<OpenFile>) -> Handled {
+        // On a server that lets people in by name, each person's list is their own.
+        if self.cfg.hosting.people && matches!(req, Admin::Team) {
+            return self.team_of(person, open).into();
+        }
+        self.hosted(ip, owns, req, open)
     }
 
     fn closing(&self) -> Closing {

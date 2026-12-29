@@ -58,10 +58,11 @@ use conn::{encode, reason, refuse, refused};
 pub use hosting::Hosting;
 pub(crate) use hosting::{Local, clean_name};
 pub use limits::{Admission, Block, ip_blocks, ip_key};
+pub use queue::Person;
 pub use queue::wide_block;
 #[cfg(test)]
 use queue::{BlockUse, Blocks};
-use queue::{Charges, HubIn, InFlight, Line, Out, Person, Push};
+use queue::{Charges, HubIn, InFlight, Line, Out, Push};
 
 /// Most messages the hub handles before it sends what they produced (bounds the delay a burst
 /// adds).
@@ -83,7 +84,7 @@ enum Kind {
     Plugins { publisher: bool, reads: message::PluginReads },
     /// Publishing without the key, or managing the file `owns` with its owner token; `comments`:
     /// its client reads comment links; `expiry`: link expiry.
-    Hosting { owns: Option<String>, comments: bool, expiry: bool },
+    Hosting { owns: Option<String>, person: Option<Person>, comments: bool, expiry: bool },
 }
 
 /// A connection whose first message the hub is looking at.
@@ -296,7 +297,7 @@ impl<B: Backend> Hub<B> {
                 let (file, id) = (file.clone(), *id);
                 self.client_message(&file, id, msg, Some(bytes));
             }
-            Some(Kind::Hosting { owns, .. }) => match msg {
+            Some(Kind::Hosting { owns, person, .. }) => match msg {
                 ClientMsg::Admin(Admin::RemovePeer { file, client }) => {
                     let reply = if owns.as_deref() == Some(file.as_str()) {
                         self.removed_reply(&file, client)
@@ -306,10 +307,10 @@ impl<B: Backend> Hub<B> {
                     self.answer(conn, &ServerMsg::Admin(Box::new(reply)));
                 }
                 ClientMsg::Admin(req) => {
-                    let owns = owns.clone();
+                    let (owns, person) = (owns.clone(), person.clone());
                     let rooms = &self.rooms;
                     let open = |file: &str| rooms.get(file).map(Room::info);
-                    let handled = self.backend.hosted(ip, owns.as_deref(), req, &open);
+                    let handled = self.backend.hosted_by(ip, owns.as_deref(), person.as_ref(), req, &open);
                     self.handled(conn, handled);
                 }
                 ClientMsg::Ping => self.answer(conn, &ServerMsg::Pong),
@@ -400,7 +401,7 @@ impl<B: Backend> Hub<B> {
     }
 
     fn join(&mut self, conn: u64, mut hello: Hello, c: Pending) {
-        let admission = match self.backend.admit(&hello.file, &hello.token) {
+        let admission = match self.backend.admit_person(&hello.file, &hello.token, c.person.as_ref()) {
             Ok(a) => a,
             Err(why) => return refuse(&c.out, &why),
         };
@@ -565,7 +566,7 @@ impl<B: Backend> Hub<B> {
         if o.protocol != PROTOCOL {
             return refuse(&c.out, &unsupported(o.protocol));
         }
-        let (access, link) = match self.backend.admit(&o.file, &o.token) {
+        let (access, link) = match self.backend.admit_person(&o.file, &o.token, c.person.as_ref()) {
             Ok(a) => (a.access.for_reader(message::reads_comments(&o.client_version)), a.link),
             Err(why) => return refuse(&c.out, &why),
         };
@@ -610,7 +611,8 @@ impl<B: Backend> Hub<B> {
         } else {
             ServerMsg::Hosting(Box::new(info))
         };
-        self.take_in(conn, c, Kind::Hosting { owns, comments, expiry }, &reply);
+        let person = c.person.clone();
+        self.take_in(conn, c, Kind::Hosting { owns, person, comments, expiry }, &reply);
     }
 
     /// A join code: the file it opens and the token to join it with, then the connection closes
@@ -639,7 +641,7 @@ impl<B: Backend> Hub<B> {
         if r.protocol != PROTOCOL {
             return refuse(&c.out, &unsupported(r.protocol));
         }
-        match self.backend.resolve_team(c.ip, &r.file) {
+        match self.backend.resolve_team_for(c.ip, c.person.as_ref(), &r.file) {
             Ok(token) => {
                 if let Some(b) = encode(&ServerMsg::Resolved { file: r.file.clone(), token }) {
                     let _ = c.out.tx.try_send(Out::Bytes(b, None));

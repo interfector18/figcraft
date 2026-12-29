@@ -39,6 +39,9 @@ Usage:
                                                  that day (2027-01-31, UTC) or at that time
                                                  (2027-01-31T18:00:00Z)
   figcraft-server links revoke FILE LINK         revoke a link (whoever joined with it is disconnected)
+  figcraft-server people list FILE               who is let into a file by name (people_access)
+  figcraft-server people grant FILE WHO --access edit|comment|view  let user:NAME or group:NAME in
+  figcraft-server people revoke FILE WHO         no longer (whoever is in with less reconnects)
   figcraft-server plugins [list]                 the plugin directory: every plugin and its versions
   figcraft-server plugins remove ID [--version V]  unpublish a plugin (every version, or one)
   figcraft-server plugins clear-ratings ID       forget every rating of a plugin
@@ -54,7 +57,7 @@ Options (also keys of the --config TOML file):
   --config FILE       settings: listen, data, public_url, max_files, max_file_mb, max_links,
                       max_connections, max_people, compact_after, compact_mb, max_log_mb,
                       max_plugins, max_plugin_mb, max_plugins_mb, team_files, team_publish,
-                      web_url, trust_remote_user (with a sign-in proxy);
+                      web_url, trust_remote_user and people_access (with a sign-in proxy);
                       for a public server: open_publish,
                       operator_contact, terms_url, trusted_proxy, idle_days, max_total_mb,
                       max_files_per_ip, max_mb_per_ip, max_connections_per_ip,
@@ -91,6 +94,8 @@ pub enum Command {
     Links { file: String },
     CreateLink { file: String, access: Access, label: String, expires: Option<u64> },
     Revoke { file: String, link: String },
+    People { file: String },
+    Grant { file: String, who: String, access: Option<Access> },
     Plugins,
     RemovePlugin { id: String, version: Option<String> },
     ClearRatings { id: String },
@@ -177,6 +182,13 @@ pub fn parse_env(args: &[String], var: impl Fn(&str) -> Option<String>) -> Resul
             Command::CreateLink { file: file.to_string(), access: access.ok_or("links create needs --access edit, comment or view")?, label, expires }
         }
         ["links", "revoke", file, link] => Command::Revoke { file: file.to_string(), link: link.to_string() },
+        ["people", "list", file] => Command::People { file: file.to_string() },
+        ["people", "grant", file, who] => Command::Grant {
+            file: file.to_string(),
+            who: who.to_string(),
+            access: Some(access.ok_or("people grant needs --access edit, comment or view")?),
+        },
+        ["people", "revoke", file, who] => Command::Grant { file: file.to_string(), who: who.to_string(), access: None },
         ["plugins"] | ["plugins", "list"] => Command::Plugins,
         ["plugins", "remove", id] => Command::RemovePlugin { id: id.to_string(), version },
         ["plugins", "clear-ratings", id] => Command::ClearRatings { id: id.to_string() },
@@ -285,6 +297,18 @@ pub fn run(cli: &Cli) -> Result<String, String> {
         },
         Command::Revoke { file, link } => match admin(cfg, Admin::Revoke { file: file.clone(), link: link.clone() })? {
             AdminReply::Done => Ok(format!("Revoked link {link}: it no longer joins, and whoever was in the file with it was disconnected.\n")),
+            other => unexpected(other),
+        },
+        Command::People { file } => match admin(cfg, Admin::People { file: file.clone() })? {
+            AdminReply::People(people) if people.is_empty() => Ok(format!("Nobody is let into {file} by name.\n")),
+            AdminReply::People(people) => Ok(people.iter().map(|(who, access)| format!("{who}\t{}\n", access.id())).collect()),
+            other => unexpected(other),
+        },
+        Command::Grant { file, who, access } => match admin(cfg, Admin::Grant { file: file.clone(), who: who.clone(), access: *access })? {
+            AdminReply::Done => Ok(match access {
+                Some(a) => format!("Let {who} into {file} ({}).\n", a.id()),
+                None => format!("{who} is no longer let into {file} by name.\n"),
+            }),
             other => unexpected(other),
         },
         Command::Plugins => {

@@ -123,6 +123,8 @@ mod library_tests;
 #[cfg(test)]
 mod owned_tests;
 #[cfg(test)]
+mod people_tests;
+#[cfg(test)]
 mod plugin_team_library_tests;
 #[cfg(test)]
 mod public_tests;

@@ -99,7 +99,13 @@ fn person_header(req: &Request, name: &str) -> Option<String> {
 fn remote_person(req: &Request) -> Option<Person> {
     let user = person_header(req, "remote-user")?;
     let name = person_header(req, "remote-name").unwrap_or_else(|| user.clone());
-    Some(Person { user, name })
+    let groups = req
+        .headers()
+        .get("remote-groups")
+        .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+        .map(|v| v.split(',').map(str::trim).filter(|g| !g.is_empty() && g.chars().count() <= MAX_PERSON).take(64).map(String::from).collect())
+        .unwrap_or_default();
+    Some(Person { user, name, groups })
 }
 
 /// What every connection shares: the count per address, the bytes queued for all of them and the

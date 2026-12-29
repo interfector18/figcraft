@@ -816,6 +816,12 @@ pub enum Admin {
     /// served ([`AdminReply::Web`]), the page an embed code points at. Servers older than this
     /// request can't read it.
     Web,
+    /// With the server key: who a server with `people_access` lets into `file` by name, and with
+    /// what access ([`AdminReply::People`]). Servers older than this request can't read it.
+    People { file: String },
+    /// With the server key: let `who` (`user:<name>` or `group:<name>`) into `file` with `access`,
+    /// or no longer (`None`). Servers older than this request can't read it.
+    Grant { file: String, who: String, access: Option<Access> },
 }
 
 impl Admin {
@@ -1068,6 +1074,8 @@ pub enum AdminReply {
     /// ([`ServerReads::words`]): sent only to clients that announce [`REPEAT`], so a publish upload
     /// from one carries what the server reads (an older server answers `Ready` or `ReadyGuid`).
     ReadyWith(Vec<String>),
+    /// The answer to [`Admin::People`]: `(who, access)` for each person or group let in by name.
+    People(Vec<(String, Access)>),
 }
 
 /// A file with what its operator moderates by.

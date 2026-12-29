@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use super::limits::Admission;
+use super::queue::Person;
 use super::{Access, Admin, AdminReply, ClientMsg, HostInfo, IpAddr, LibraryReply, LibraryReq, PluginReply, PluginReq, Server};
 
 /// An admin request's reply, and what the hub must do about connections it affects.
@@ -45,6 +46,12 @@ pub trait Backend: Send + 'static {
     /// A hello for `file` with `token`: what it may do, or why it may not join (the reason is
     /// shown to the person joining; never echo the token).
     fn admit(&mut self, file: &str, token: &str) -> Result<Admission, String>;
+
+    /// [`admit`](Self::admit) for someone a trusted sign-in proxy named (`person`, `None` when
+    /// it didn't or isn't believed).
+    fn admit_person(&mut self, file: &str, token: &str, _person: Option<&Person>) -> Result<Admission, String> {
+        self.admit(file, token)
+    }
 
     /// The session for a file that isn't open (after [`admit`](Self::admit) let someone in).
     fn open(&mut self, file: &str) -> Result<Server, String>;
@@ -134,6 +141,18 @@ pub trait Backend: Send + 'static {
         AdminReply::Failed { reason: "nothing to manage here".into() }.into()
     }
 
+    /// [`hosted`](Self::hosted) on a connection a trusted sign-in proxy named (`person`).
+    fn hosted_by(
+        &mut self,
+        ip: IpAddr,
+        owns: Option<&str>,
+        _person: Option<&Person>,
+        req: Admin,
+        open: &dyn Fn(&str) -> Option<OpenFile>,
+    ) -> Handled {
+        self.hosted(ip, owns, req, open)
+    }
+
     /// Someone in `file` (joined with `link`, from `ip`) reports it to the operator.
     fn report(&mut self, _file: &str, _link: Option<&str>, _ip: IpAddr, _reason: &str) -> Result<(), String> {
         Err("this session is hosted by an app: tell the person hosting it".into())
@@ -149,6 +168,11 @@ pub trait Backend: Send + 'static {
     /// (shown to them).
     fn resolve_team(&mut self, _ip: IpAddr, _file: &str) -> Result<String, String> {
         Err("this session is hosted by an app: it has no team list".into())
+    }
+
+    /// [`resolve_team`](Self::resolve_team) asked by someone a trusted sign-in proxy named.
+    fn resolve_team_for(&mut self, ip: IpAddr, _person: Option<&Person>, file: &str) -> Result<String, String> {
+        self.resolve_team(ip, file)
     }
 
     /// What everyone is told when the hub stops.
