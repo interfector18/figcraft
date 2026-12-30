@@ -37,8 +37,9 @@ const ROW: f32 = 36.0;
 pub struct OnlineUi {
     /// The frame the section last drew in: it asks the servers when it shows again after a gap.
     drawn: Option<u64>,
-    /// Remove from server… was chosen for this file (server, id, name): its confirmation shows.
-    pub remove: Option<(String, String, String)>,
+    /// Remove from server… was chosen for this file (server, id, name, as a signed-in admin of the
+    /// server): its confirmation shows.
+    pub remove: Option<(String, String, String, bool)>,
     /// Rename… was chosen for this file (server, id) and the name being typed.
     pub rename: Option<(String, String, String)>,
     focus_rename: bool,
@@ -235,7 +236,7 @@ fn row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, f: &OnlineFile, busy: bool) {
             ui.close();
         }
         if item(ui, tr("Remove from server…"), !busy) {
-            app.ui.online.remove = Some((f.server.clone(), f.file.clone(), f.name.clone()));
+            app.ui.online.remove = Some((f.server.clone(), f.file.clone(), f.name.clone(), false));
             ui.close();
         }
         if item(ui, tr("Forget on this computer"), true) {
@@ -386,7 +387,8 @@ pub fn dialogs(app: &mut FigApp, ctx: &egui::Context) {
     dialog_keys(app, ctx);
     server_files::dialog(app, ctx);
     let t = Tokens::get(ctx);
-    if let Some((server, file, name)) = app.ui.online.remove.take() {
+    server_files::people_window(app, ctx);
+    if let Some((server, file, name, signed_in)) = app.ui.online.remove.take() {
         let (mut open, mut cancel, mut go) = (true, false, false);
         crate::dialogs::window(tr("Remove from server"), ctx).id(egui::Id::unique("Remove online file")).open(&mut open).show(ctx, |ui| {
             ui.set_width(380.0);
@@ -410,9 +412,9 @@ pub fn dialogs(app: &mut FigApp, ctx: &egui::Context) {
                 app.toast(said);
                 server_files::removed(app, &gone);
             });
-            manage(app, ctx, (&server, &file), "remove", json!({}), done);
+            manage(app, ctx, (&server, &file), "remove", json!({"signedIn": signed_in}), done);
         } else if open && !cancel {
-            app.ui.online.remove = Some((server, file, name));
+            app.ui.online.remove = Some((server, file, name, signed_in));
         }
     }
     if let Some((server, file, mut name)) = app.ui.online.rename.take() {

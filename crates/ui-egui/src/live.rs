@@ -1833,7 +1833,7 @@ pub fn inspect(app: &FigApp) -> serde_json::Value {
         "chat": l.chat,
         "chats": l.chats,
         "chatBox": app.ui.live.chat.as_ref().map(|c| json!({"text": c.text, "editing": c.editing})),
-        "people": people::inspect(app),
+        "people": people::inspect(app, people::Slot::Share),
         "cursorsShown": app.ui.live.shown(),
         "joinDialog": app.ui.live.join.is_some(),
         "joinField": app.ui.live.code,

@@ -301,12 +301,12 @@ fn carries_key(server: &str) -> bool {
     server.split_once('?').is_some_and(|(_, q)| q.split('&').any(|kv| kv.strip_prefix("key=").is_some_and(|k| !k.trim().is_empty())))
 }
 
-/// `collab.serverFiles`: every file the server keeps, asked with its key.
+/// `collab.serverFiles`: every file the server keeps, asked with its key, or without one as
+/// someone the server's sign-in names in its `people_admins` group.
 pub(super) fn server_files(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "collab.serverFiles";
-    req_string(CMD, p, "server")?;
-    let server =
-        keyed_server(p).ok_or_else(|| bad(CMD, "the server's key is needed (`key`, or ?key=… in `server`; `figcraft-server key` prints it)"))?;
+    let given = req_string(CMD, p, "server")?;
+    let server = keyed_server(p).unwrap_or_else(|| crate::online::plain_server(given.trim()));
     match hosting_request(s, CMD, &server, "", "", Some(Admin::Files))?.1 {
         Some(AdminReply::Files(files)) => Ok(json!({"files": files.iter().map(|f| json!({
             "file": f.id, "name": f.name, "created": f.created, "updated": f.updated, "people": f.people, "bytes": f.bytes
@@ -318,9 +318,12 @@ pub(super) fn server_files(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn manage_file(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "collab.manageFile";
     let file = req_string(CMD, p, "file")?.trim().to_string();
-    // With the server's key and no owner token: as the server's operator, any file on it.
+    // With the server's key and no owner token: as the server's operator, any file on it. Signed
+    // in (`signedIn`) with neither: as someone the server's sign-in names an admin of it.
+    let signed_in = p.get("signedIn").and_then(Value::as_bool).unwrap_or(false) && string(p, "owner").is_none();
     let (server, owner) = match keyed_server(p).filter(|_| string(p, "owner").is_none()) {
         Some(server) => (server, String::new()),
+        None if signed_in => (crate::online::plain_server(req_string(CMD, p, "server")?.trim()), String::new()),
         None => crate::online::manager(s, CMD, p, &file)?,
     };
     let action = req_string(CMD, p, "action")?;

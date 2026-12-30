@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use egui::{Event, Key, Shape, pos2};
 use figcraft_engine::Prefs;
-use figcraft_engine::figcraft_collab::message::{Admin, AdminReply, ClientMsg, FileInfo, OwnedFile, TeamFile};
+use figcraft_engine::figcraft_collab::message::{AccessGrant, Admin, AdminReply, ClientMsg, FileInfo, OwnedFile, TeamFile};
 use figcraft_engine::live::{
     Access, Event as LiveEvent, HostInfo, HostOptions, LiveLink, NetReply, NetRequest, Peer, Presence, PublishOptions, Role, SessionInfo,
     Shared as SharedLinks, SharedLink,
@@ -42,8 +42,12 @@ pub(crate) struct Script {
     copied: Vec<String>,
     /// The team list the server keeps (its browser build's address and files), if any.
     team: Option<(String, Vec<TeamFile>)>,
-    /// Who the server's sign-in names you (user, name), on a server that lets people in by name.
-    me: Option<(String, String)>,
+    /// Who the server's sign-in names you (user, name), on a server that lets people in by name,
+    /// and whether you are one of its admins.
+    pub(crate) me: Option<(String, String)>,
+    pub(crate) admin: bool,
+    /// Who is let into the files by name (`Admin::Access` answers with them, for any file).
+    pub(crate) grants: Vec<AccessGrant>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Script>>;
@@ -135,9 +139,18 @@ impl LiveLink for Link {
                 None => AdminReply::Failed { reason: "this server keeps no team list".into() },
             },
             Some(Admin::Whoami) => match s.me.clone() {
-                Some((user, name)) => AdminReply::You { user, name, groups: vec![], admin: false },
+                Some((user, name)) => AdminReply::You { user, name, groups: vec![], admin: s.admin },
                 None => AdminReply::Failed { reason: "no sign-in proxy named you on this connection".into() },
             },
+            Some(Admin::Access { .. }) => AdminReply::Access { share: s.admin, grants: s.grants.clone() },
+            Some(Admin::SetAccess { who, access, share, .. }) => {
+                s.grants.retain(|g| g.who != who);
+                if let Some(access) = access {
+                    s.grants.push(AccessGrant { who, access, share, name: String::new() });
+                }
+                AdminReply::Done
+            }
+            Some(Admin::Directory) => AdminReply::Directory { people: vec![], groups: vec![] },
             _ => AdminReply::Done,
         };
         Ok((HostInfo::default(), Some(reply)))
@@ -460,7 +473,7 @@ fn team_file(id: &str, name: &str, people: u32, access: Access) -> TeamFile {
 }
 
 /// A window whose Preferences name the scripted server, which keeps `team` as its team list.
-fn team_harness(team: Option<(String, Vec<TeamFile>)>) -> (Harness, Shared) {
+pub(crate) fn team_harness(team: Option<(String, Vec<TeamFile>)>) -> (Harness, Shared) {
     let (mut h, script) = harness(vec![]);
     script.lock().unwrap().team = team;
     h.app.session.prefs.publish_server = SERVER.into();

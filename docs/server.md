@@ -659,7 +659,8 @@ server's machine, through an SSH tunnel) go on as before.
   remembers everyone it has seen signed in, with their groups, in `people-seen.json`, and hands the
   list to signed-in people to pick from (`Admin::Directory`); `Admin::Whoami` tells a person who
   the proxy says they are. People in the `people_admins` group may share every file, and may send
-  any request the key allows.
+  any request the key allows: in the browser build, Home ▸ Online ▸ Files on a server… lists every
+  file for them with no key, with People… on each file and Remove from server….
 - **What it doesn't do yet.** The server doesn't check the author name in comments (the app
   writes the signed-in name).
 

@@ -8,6 +8,9 @@
 //!
 //! On such a server the app also takes your name from the sign-in (`collab.whoami`): it becomes
 //! the name your comments are signed with, as the server already shows you to the others.
+//!
+//! The same editor shows in Home ▸ Online ▸ Files on a server…, for a server's admins, on any file
+//! of the server ([`Slot::Manage`]).
 
 use egui::{Align2, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -27,6 +30,27 @@ const SUGGESTIONS: usize = 5;
 
 /// What can be given, least first, as the section offers it.
 const LEVELS: [(&str, &str); 3] = [("view", tr_noop("View")), ("comment", tr_noop("Comment")), ("edit", tr_noop("Edit"))];
+
+/// Where an editor's state is kept: the Share popover's, or the Files on a server window's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    Share,
+    Manage,
+}
+
+fn pane(app: &FigApp, slot: Slot) -> Option<&PeoplePane> {
+    match slot {
+        Slot::Share => app.ui.live.people.as_ref(),
+        Slot::Manage => app.ui.online.server_files.as_ref().and_then(|w| w.people.as_ref()),
+    }
+}
+
+fn pane_mut(app: &mut FigApp, slot: Slot) -> Option<&mut PeoplePane> {
+    match slot {
+        Slot::Share => app.ui.live.people.as_mut(),
+        Slot::Manage => app.ui.online.server_files.as_mut().and_then(|w| w.people.as_mut()),
+    }
+}
 
 /// The section's state, for one file of one server.
 #[derive(Default)]
@@ -48,21 +72,26 @@ pub struct PeoplePane {
 }
 
 impl PeoplePane {
-    fn new(server: String, file: String) -> Self {
+    pub fn new(server: String, file: String) -> Self {
         Self { server, file, level: 2, ..Self::default() }
     }
 
     fn params(&self) -> Value {
         json!({"server": self.server, "file": self.file})
     }
+
+    /// The file whose people this is.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
 }
 
 /// Ask the server who is let into the pane's file (its answer replaces the list).
-fn ask_access(app: &mut FigApp, ctx: &egui::Context) {
-    let Some(p) = app.ui.live.people.as_ref() else { return };
+pub fn ask_access(app: &mut FigApp, ctx: &egui::Context, slot: Slot) {
+    let Some(p) = pane(app, slot) else { return };
     let params = p.params();
-    let done: crate::Done = Box::new(|app, _, v| {
-        if let Some(p) = app.ui.live.people.as_mut().filter(|p| v["file"] == p.file.as_str()) {
+    let done: crate::Done = Box::new(move |app, _, v| {
+        if let Some(p) = pane_mut(app, slot).filter(|p| v["file"] == p.file.as_str()) {
             p.access = Some(v);
         }
     });
@@ -83,12 +112,12 @@ fn ask_name(app: &mut FigApp, ctx: &egui::Context) {
     app.run_background(ctx, WHOAMI, params, done);
 }
 
-fn ask_directory(app: &mut FigApp, ctx: &egui::Context) {
-    let Some(p) = app.ui.live.people.as_mut() else { return };
+fn ask_directory(app: &mut FigApp, ctx: &egui::Context, slot: Slot) {
+    let Some(p) = pane_mut(app, slot) else { return };
     p.directory = Some(Value::Null);
     let params = json!({"server": p.server});
-    let done: crate::Done = Box::new(|app, _, v| {
-        if let Some(p) = app.ui.live.people.as_mut() {
+    let done: crate::Done = Box::new(move |app, _, v| {
+        if let Some(p) = pane_mut(app, slot) {
             p.directory = Some(v);
         }
     });
@@ -96,14 +125,14 @@ fn ask_directory(app: &mut FigApp, ctx: &egui::Context) {
 }
 
 /// Let `who` in with `access` (`none`: no longer), `share`: they may let others in.
-fn set(app: &mut FigApp, ctx: &egui::Context, who: &str, access: &str, share: bool) {
-    let Some(p) = app.ui.live.people.as_ref() else { return };
+fn set(app: &mut FigApp, ctx: &egui::Context, slot: Slot, who: &str, access: &str, share: bool) {
+    let Some(p) = pane(app, slot) else { return };
     let mut params = p.params();
     params["who"] = json!(who);
     params["access"] = json!(access);
     params["share"] = json!(share);
-    let done: crate::Done = Box::new(|app, _, v| {
-        if let Some(p) = app.ui.live.people.as_mut().filter(|p| v["file"] == p.file.as_str()) {
+    let done: crate::Done = Box::new(move |app, _, v| {
+        if let Some(p) = pane_mut(app, slot).filter(|p| v["file"] == p.file.as_str()) {
             let mut v = v;
             v["available"] = json!(true);
             p.access = Some(v);
@@ -141,7 +170,7 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
     let ctx = ui.ctx().clone();
     if app.ui.live.people.as_ref().is_none_or(|p| p.server != server || p.file != file) {
         app.ui.live.people = Some(PeoplePane::new(server, file));
-        ask_access(app, &ctx);
+        ask_access(app, &ctx, Slot::Share);
     }
     let Some(access) = app.ui.live.people.as_ref().and_then(|p| p.access.clone()) else { return };
     if access["available"] != true {
@@ -153,22 +182,37 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
         }
         ask_name(app, &ctx);
     }
-    let share = access["share"] == true;
-    if share && app.ui.live.people.as_ref().is_some_and(|p| p.directory.is_none()) {
-        ask_directory(app, &ctx);
-    }
-    let busy = app.session.waiting_for(SET);
     ui.separator();
     ui.label(egui::RichText::new(tr("People with access")).font(semibold(12.0)));
+    editor(app, ui, t, Slot::Share);
+}
+
+/// Who is let into the slot's file, and for someone who may share it, the controls to change it:
+/// once the server answered (else the reason it gave, in [`Slot::Manage`]).
+pub fn editor(app: &mut FigApp, ui: &mut Ui, t: &Tokens, slot: Slot) {
+    let ctx = ui.ctx().clone();
+    let Some(access) = pane(app, slot).and_then(|p| p.access.clone()) else {
+        widgets::label(ui, tr("Asking the server…"), t.text_secondary);
+        return;
+    };
+    if access["available"] != true {
+        widgets::label(ui, access["reason"].as_str().unwrap_or_default(), t.text_secondary);
+        return;
+    }
+    let share = access["share"] == true;
+    if share && pane(app, slot).is_some_and(|p| p.directory.is_none()) {
+        ask_directory(app, &ctx, slot);
+    }
+    let busy = app.session.waiting_for(SET);
     let grants: Vec<Value> = access["grants"].as_array().cloned().unwrap_or_default();
     if grants.is_empty() {
         widgets::label(ui, tr("Nobody is let in by name yet."), t.text_secondary);
     }
     for g in &grants {
-        grant_row(app, ui, t, &ctx, g, share, busy);
+        grant_row(app, ui, t, &ctx, Mode { slot, share, busy }, g);
     }
     if share {
-        add_row(app, ui, t, &ctx, &grants, busy);
+        add_row(app, ui, t, &ctx, slot, &grants, busy);
     } else {
         widgets::label(ui, tr("Only people who can share this file let others in."), t.text_secondary);
     }
@@ -176,7 +220,17 @@ pub fn section(app: &mut FigApp, ui: &mut Ui, t: &Tokens) {
 
 /// A person or group let in: avatar, name and what they may do; for someone who may share, a click
 /// opens the controls to change it.
-fn grant_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, g: &Value, share: bool, busy: bool) {
+/// How an editor's rows are drawn this frame: whose they are, whether you may change them, and
+/// whether a change is on its way.
+#[derive(Clone, Copy)]
+struct Mode {
+    slot: Slot,
+    share: bool,
+    busy: bool,
+}
+
+fn grant_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, m: Mode, g: &Value) {
+    let Mode { slot, share, busy } = m;
     let who = g["who"].as_str().unwrap_or_default().to_string();
     let (title, sub) = grant_lines(g);
     let access = g["access"].as_str().unwrap_or("view").to_string();
@@ -202,11 +256,11 @@ fn grant_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, g: 
     }
     let resp = resp.on_hover_text(&who);
     if resp.clicked()
-        && let Some(p) = app.ui.live.people.as_mut()
+        && let Some(p) = pane_mut(app, slot)
     {
         p.open = if p.open.as_deref() == Some(who.as_str()) { None } else { Some(who.clone()) };
     }
-    if !share || app.ui.live.people.as_ref().and_then(|p| p.open.as_deref()) != Some(who.as_str()) {
+    if !share || pane(app, slot).and_then(|p| p.open.as_deref()) != Some(who.as_str()) {
         return;
     }
     // The open row's controls: what they may do, whether they may share, take them out.
@@ -217,18 +271,18 @@ fn grant_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, g: 
         if let Some(i) = widgets::segmented_text(ui, &labels, at).filter(|i| *i != at && !busy)
             && let Some((a, _)) = LEVELS.get(i)
         {
-            set(app, ctx, &who, a, can_share);
+            set(app, ctx, slot, &who, a, can_share);
         }
     });
     ui.horizontal(|ui| {
         ui.add_space(28.0);
         let mut on = can_share;
         if ui.add_enabled(!busy, egui::Checkbox::new(&mut on, tr("Can share"))).changed() {
-            set(app, ctx, &who, &access, on);
+            set(app, ctx, slot, &who, &access, on);
         }
         if widgets::button(ui, tr("Remove"), false, !busy).clicked() {
-            set(app, ctx, &who, "none", false);
-            if let Some(p) = app.ui.live.people.as_mut() {
+            set(app, ctx, slot, &who, "none", false);
+            if let Some(p) = pane_mut(app, slot) {
                 p.open = None;
             }
         }
@@ -259,10 +313,10 @@ fn suggestions(directory: &Value, typed: &str, grants: &[Value]) -> Vec<(String,
 }
 
 /// The add field with its suggestions, what to give, and Add.
-fn add_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, grants: &[Value], busy: bool) {
-    let Some(p) = app.ui.live.people.as_mut() else { return };
+fn add_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, slot: Slot, grants: &[Value], busy: bool) {
+    let Some(p) = pane_mut(app, slot) else { return };
     let mut typed = std::mem::take(&mut p.typed);
-    let id = egui::Id::unique("share-people-add");
+    let id = egui::Id::unique(if slot == Slot::Share { "share-people-add" } else { "manage-people-add" });
     let field = widgets::text_input(ui, id, &mut typed, ui.available_width(), tr("Add a person or group by name"));
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let directory = p.directory.clone().unwrap_or(Value::Null);
@@ -283,19 +337,19 @@ fn add_row(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context, grant
     });
     let add = widgets::button(ui, tr("Add"), true, !busy && !typed.trim().is_empty()).clicked();
     let who = picked.or_else(|| (add || enter).then(|| typed.trim().to_string()).filter(|w| !w.is_empty()));
-    if let Some(p) = app.ui.live.people.as_mut() {
+    if let Some(p) = pane_mut(app, slot) {
         (p.level, p.share) = (level, share);
         p.typed = if who.is_some() { String::new() } else { typed };
     }
     if let Some(who) = who.filter(|_| !busy) {
         let access = LEVELS.get(level).map_or("view", |(a, _)| a);
-        set(app, ctx, &who, access, share);
+        set(app, ctx, slot, &who, access, share);
     }
 }
 
 /// What the section shows, for `ui.inspect`.
-pub fn inspect(app: &FigApp) -> Value {
-    match app.ui.live.people.as_ref() {
+pub fn inspect(app: &FigApp, slot: Slot) -> Value {
+    match pane(app, slot) {
         Some(p) => json!({"server": p.server, "file": p.file, "access": p.access, "open": p.open, "typed": p.typed}),
         None => Value::Null,
     }
