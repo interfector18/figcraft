@@ -1,3 +1,5 @@
+use figcraft_collab_net::hub::Person;
+
 use super::{
     Access, Action, AdminReply, BLOCKED, Change, Entry, FILES, FileInfo, FileRow, HostInfo, Instant, IpAddr, KEY_ONLY, LINKS, LOG, LOG_HEADER,
     MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, Parked, REPORTS, Replica,
@@ -19,6 +21,20 @@ impl Store {
             return Err(KEY_ONLY.into());
         }
         let (info, edit, view, owner) = self.keep(name, snapshot, None, true, &|_| Ok(()))?;
+        Ok((info, edit, view, owner.unwrap_or_default()))
+    }
+
+    /// Keep a document published by `person` on a server that lets people in by name: they are
+    /// let in with edit access and may let others in.
+    pub fn publish_person(&mut self, person: &Person, name: &str, snapshot: &[Change]) -> Result<(FileInfo, NewLink, NewLink, String), String> {
+        if !self.cfg.hosting.people {
+            return Err(KEY_ONLY.into());
+        }
+        let (info, edit, view, owner) = self.keep(name, snapshot, None, true, &|_| Ok(()))?;
+        let who = format!("user:{}", person.user);
+        if let Err(e) = self.grant(&info.id, &who, Some(Access::Edit), true) {
+            log::warn!("event=people_failed file={} who={who} reason={e:?}", info.id);
+        }
         Ok((info, edit, view, owner.unwrap_or_default()))
     }
 

@@ -133,6 +133,8 @@ mod remote_user_tests;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]
+mod sharing_tests;
+#[cfg(test)]
 mod store_tests;
 #[cfg(test)]
 mod team_library_tests;

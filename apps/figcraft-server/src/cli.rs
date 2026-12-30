@@ -40,7 +40,8 @@ Usage:
                                                  (2027-01-31T18:00:00Z)
   figcraft-server links revoke FILE LINK         revoke a link (whoever joined with it is disconnected)
   figcraft-server people list FILE               who is let into a file by name (people_access)
-  figcraft-server people grant FILE WHO --access edit|comment|view  let user:NAME or group:NAME in
+  figcraft-server people grant FILE WHO --access edit|comment|view [--share]  let user:NAME or group:NAME
+                                                 in (--share: they may let others in too)
   figcraft-server people revoke FILE WHO         no longer (whoever is in with less reconnects)
   figcraft-server plugins [list]                 the plugin directory: every plugin and its versions
   figcraft-server plugins remove ID [--version V]  unpublish a plugin (every version, or one)
@@ -95,7 +96,7 @@ pub enum Command {
     CreateLink { file: String, access: Access, label: String, expires: Option<u64> },
     Revoke { file: String, link: String },
     People { file: String },
-    Grant { file: String, who: String, access: Option<Access> },
+    Grant { file: String, who: String, access: Option<Access>, share: bool },
     Plugins,
     RemovePlugin { id: String, version: Option<String> },
     ClearRatings { id: String },
@@ -136,6 +137,7 @@ pub fn parse_env(args: &[String], var: impl Fn(&str) -> Option<String>) -> Resul
     let mut expires = None;
     let mut name = None;
     let mut rotate = false;
+    let mut share = false;
     let mut version = None;
     let mut sort = Sort::Id;
     let mut it = args.iter();
@@ -157,6 +159,7 @@ pub fn parse_env(args: &[String], var: impl Fn(&str) -> Option<String>) -> Resul
             "--expires" => expires = Some(expiry(&value("--expires")?)?),
             "--name" => name = Some(value("--name")?),
             "--rotate" => rotate = true,
+            "--share" => share = true,
             "--sort" => {
                 sort = match value("--sort")?.as_str() {
                     "size" => Sort::Size,
@@ -187,8 +190,9 @@ pub fn parse_env(args: &[String], var: impl Fn(&str) -> Option<String>) -> Resul
             file: file.to_string(),
             who: who.to_string(),
             access: Some(access.ok_or("people grant needs --access edit, comment or view")?),
+            share,
         },
-        ["people", "revoke", file, who] => Command::Grant { file: file.to_string(), who: who.to_string(), access: None },
+        ["people", "revoke", file, who] => Command::Grant { file: file.to_string(), who: who.to_string(), access: None, share: false },
         ["plugins"] | ["plugins", "list"] => Command::Plugins,
         ["plugins", "remove", id] => Command::RemovePlugin { id: id.to_string(), version },
         ["plugins", "clear-ratings", id] => Command::ClearRatings { id: id.to_string() },
@@ -299,18 +303,23 @@ pub fn run(cli: &Cli) -> Result<String, String> {
             AdminReply::Done => Ok(format!("Revoked link {link}: it no longer joins, and whoever was in the file with it was disconnected.\n")),
             other => unexpected(other),
         },
-        Command::People { file } => match admin(cfg, Admin::People { file: file.clone() })? {
-            AdminReply::People(people) if people.is_empty() => Ok(format!("Nobody is let into {file} by name.\n")),
-            AdminReply::People(people) => Ok(people.iter().map(|(who, access)| format!("{who}\t{}\n", access.id())).collect()),
+        Command::People { file } => match admin(cfg, Admin::Access { file: file.clone() })? {
+            AdminReply::Access { grants, .. } if grants.is_empty() => Ok(format!("Nobody is let into {file} by name.\n")),
+            AdminReply::Access { grants, .. } => {
+                Ok(grants.iter().map(|g| format!("{}\t{}{}\n", g.who, g.access.id(), if g.share { "\tshare" } else { "" })).collect())
+            }
             other => unexpected(other),
         },
-        Command::Grant { file, who, access } => match admin(cfg, Admin::Grant { file: file.clone(), who: who.clone(), access: *access })? {
-            AdminReply::Done => Ok(match access {
-                Some(a) => format!("Let {who} into {file} ({}).\n", a.id()),
-                None => format!("{who} is no longer let into {file} by name.\n"),
-            }),
-            other => unexpected(other),
-        },
+        Command::Grant { file, who, access, share } => {
+            match admin(cfg, Admin::SetAccess { file: file.clone(), who: who.clone(), access: *access, share: *share })? {
+                AdminReply::Done => Ok(match access {
+                    Some(a) if *share => format!("Let {who} into {file} ({}); they may let others in too.\n", a.id()),
+                    Some(a) => format!("Let {who} into {file} ({}).\n", a.id()),
+                    None => format!("{who} is no longer let into {file} by name.\n"),
+                }),
+                other => unexpected(other),
+            }
+        }
         Command::Plugins => {
             let reply = directory(cfg, PluginReq::List { query: String::new() })?;
             match reply.clone().listing() {

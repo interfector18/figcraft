@@ -67,6 +67,9 @@ pub struct Config {
     /// names sees only the files they or their groups are let into, on their team list. Needs
     /// `trust_remote_user`; not with `team_files`.
     pub people_access: bool,
+    /// With `people_access`: the sign-in proxy's group whose people may manage every file and the
+    /// server from the app, as with its key (empty: nobody).
+    pub people_admins: String,
     /// Files published without the key are deleted after this many days without anyone opening
     /// them (0: kept; fractions allowed).
     pub idle_days: f64,
@@ -117,6 +120,7 @@ impl Default for Config {
             trusted_proxy: None,
             trust_remote_user: false,
             people_access: false,
+            people_admins: String::new(),
             idle_days: 30.0,
             max_total_mb: 10_240,
             max_files_per_ip: 20,
@@ -182,6 +186,7 @@ impl Config {
             trusted_proxy,
             trust_remote_user,
             people_access,
+            people_admins,
             idle_days,
             max_total_mb,
             max_files_per_ip,
@@ -309,6 +314,9 @@ impl Config {
                 "`people_access` needs `trust_remote_user`, and a server without `team_files` that isn't open to the public (`open_publish`)".into(),
             );
         }
+        if !self.people_admins.trim().is_empty() && !self.people_access {
+            return Err("`people_admins` needs `people_access`".into());
+        }
         self.team()?;
         self.web()?;
         if self.team_publish && (self.open_publish || self.team()? != Some(Access::Edit)) {
@@ -385,6 +393,7 @@ impl Config {
                 team_publish: self.team_publish,
                 web: self.web().unwrap_or_default(),
                 people: self.people_access,
+                admins: self.people_admins.trim().to_string(),
                 abuse: AbuseConfig {
                     open: self.open_publish,
                     connects_per_minute: self.connects_per_minute,

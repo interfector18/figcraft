@@ -1,5 +1,5 @@
 use super::journal::flush_log;
-use super::people::{NOT_LET_IN, access_of, covers};
+use super::people::{NOT_LET_IN, access_of, covers, parse_who};
 use super::team::team_admits;
 use super::{
     Access, Action, Admin, AdminReply, Admission, BUSY_ADMIN, BUSY_DOWNLOADS, Backend, ClientMsg, Closing, Handled, HostInfo, IpAddr, LibraryReply,
@@ -21,7 +21,18 @@ fn changes_files(req: &Admin) -> bool {
             | Admin::Team
             | Admin::Web
             | Admin::People { .. }
+            | Admin::Whoami
+            | Admin::Access { .. }
+            | Admin::Directory
     )
+}
+
+/// The reply to letting someone in or no longer: done, with the team links that revoked.
+fn granted(file: String, done: Result<Vec<String>, String>) -> Handled {
+    match done {
+        Ok(gone) => Handled { reply: AdminReply::Done, revoked: gone.into_iter().map(|l| (file.clone(), l)).collect(), removed: None, blocked: None },
+        Err(reason) => AdminReply::Failed { reason }.into(),
+    }
 }
 
 impl Store {
@@ -45,6 +56,9 @@ impl Backend for Store {
     }
 
     fn admit_person(&mut self, file: &str, token: &str, person: Option<&Person>) -> Result<Admission, String> {
+        if let Some(p) = person {
+            self.saw(p);
+        }
         let (team, people, today) = (self.cfg.hosting.team, self.cfg.hosting.people, self.today());
         let entry = self.entry(file)?;
         let link = Self::link_of(entry, token).filter(|&i| team_admits(team, people, entry, i, today)).and_then(|i| entry.links.get(i));
@@ -289,12 +303,19 @@ impl Backend for Store {
             Admin::Team => self.team(open).into(),
             Admin::Web => AdminReply::Web { web: self.cfg.hosting.web.clone() }.into(),
             Admin::People { file } => self.people(&file).into(),
-            Admin::Grant { file, who, access } => match self.grant(&file, &who, access) {
-                Ok(gone) => {
-                    Handled { reply: AdminReply::Done, revoked: gone.into_iter().map(|l| (file.clone(), l)).collect(), removed: None, blocked: None }
-                }
-                Err(e) => failed(e),
-            },
+            Admin::Grant { file, who, access } => {
+                // Whether they may let others in stays as it was.
+                let share = self.files.get(&file).is_some_and(|e| e.people.iter().any(|g| g.share && parse_who(&who).is_ok_and(|w| w == g.who)));
+                let done = self.grant(&file, &who, access, share);
+                granted(file, done)
+            }
+            Admin::SetAccess { file, who, access, share } => {
+                let done = self.set_access(&file, &who, access, share, None);
+                granted(file, done)
+            }
+            Admin::Access { file } => self.access_list(&file, None).into(),
+            Admin::Directory => self.people_seen().into(),
+            Admin::Whoami => self.whoami(None).into(),
             // The hub removes people itself (it knows who is connected); it never asks the store.
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
             Admin::Remove { file } => {
@@ -371,11 +392,47 @@ impl Backend for Store {
     }
 
     fn hosted_by(&mut self, ip: IpAddr, owns: Option<&str>, person: Option<&Person>, req: Admin, open: &dyn Fn(&str) -> Option<OpenFile>) -> Handled {
-        // On a server that lets people in by name, each person's list is their own.
-        if self.cfg.hosting.people && matches!(req, Admin::Team) {
-            return self.team_of(person, open).into();
+        if !self.cfg.hosting.people {
+            return self.hosted(ip, owns, req, open);
         }
-        self.hosted(ip, owns, req, open)
+        let Some(p) = person else {
+            // Nobody named: each person's list is their own, so there is none.
+            return match req {
+                Admin::Team => self.team_of(None, open).into(),
+                Admin::Whoami | Admin::Access { .. } | Admin::SetAccess { .. } | Admin::Directory => self.whoami(None).into(),
+                req => self.hosted(ip, owns, req, open),
+            };
+        };
+        self.saw(p);
+        if changes_files(&req) && !self.abuse.allow(ip, Action::Admin, self.clock()) {
+            log::info!("event=refused ip={ip} reason=admin_per_address");
+            return AdminReply::Failed { reason: BUSY_ADMIN.to_string() }.into();
+        }
+        match req {
+            // Each person's list is their own.
+            Admin::Team => self.team_of(Some(p), open).into(),
+            Admin::Whoami => self.whoami(Some(p)).into(),
+            Admin::Access { file } => self.access_list(&file, Some(p)).into(),
+            Admin::Directory => self.people_seen().into(),
+            Admin::SetAccess { file, who, access, share } => {
+                let done = self.set_access(&file, &who, access, share, Some(p));
+                granted(file, done)
+            }
+            // Signed-in people publish without the key; they are let into what they publish.
+            Admin::Publish { name, snapshot } => match self.publish_person(p, &name, &snapshot) {
+                Ok((file, edit, view, owner)) => AdminReply::Hosted { file, edit, view, owner, expires: None }.into(),
+                Err(e) => {
+                    log::info!("event=publish_refused ip={ip} user={} reason={e:?}", p.user);
+                    AdminReply::Failed { reason: e }.into()
+                }
+            },
+            // The `people_admins` group manages the server as with its key.
+            req if self.is_admin(p) => {
+                log::info!("event=admin_by_person user={} ip={ip}", p.user);
+                self.admin(ip, req, open)
+            }
+            req => self.hosted(ip, owns, req, open),
+        }
     }
 
     fn closing(&self) -> Closing {

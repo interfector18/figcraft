@@ -19,6 +19,7 @@
 //! <data>/plugins/                the plugin directory (see `directory`)
 //! <data>/blocked.json            addresses the operator blocked
 //! <data>/reports.json            reports people sent about files
+//! <data>/people-seen.json        who a sign-in proxy named, last seen (see `people`)
 //! ```
 //!
 //! A server open to the public ([`HostingConfig::open`]) also keeps files anyone published
@@ -164,6 +165,9 @@ pub struct HostingConfig {
     /// People are let into files by name, behind a sign-in proxy (`people_access`): each person's
     /// team list shows only those files.
     pub people: bool,
+    /// With `people`: the sign-in proxy's group whose people may manage every file
+    /// (`people_admins`; empty: nobody).
+    pub admins: String,
 }
 
 impl Default for HostingConfig {
@@ -182,6 +186,7 @@ impl Default for HostingConfig {
             team_publish: false,
             web: String::new(),
             people: false,
+            admins: String::new(),
         }
     }
 }
@@ -403,6 +408,8 @@ pub struct Store {
     usage: BTreeMap<String, UsageCache>,
     blocked: BTreeSet<IpAddr>,
     reports: Vec<ReportInfo>,
+    /// The people seen signed in (`people_access`), by user name.
+    seen: Vec<people::Seen>,
     /// Hashes of join codes that no longer open anything (their link was revoked, their file
     /// removed or expired, or a newer code took their place): typing one says so.
     // shortcut: in memory only, so after a restart such a code reads as unknown; keep them in the
@@ -546,7 +553,7 @@ impl Store {
     /// `None` when someone else holds the directory.
     pub fn try_open(root: &Path, cfg: StoreConfig) -> Result<Option<Store>, String> {
         let Some(lock) = lock(root)? else { return Ok(None) };
-        for name in [KEY, BLOCKED, REPORTS] {
+        for name in [KEY, BLOCKED, REPORTS, people::SEEN] {
             let _ = fs::remove_file(disk::temp_of(&root.join(name)));
         }
         let key = load_key(root)?;
@@ -568,6 +575,7 @@ impl Store {
             usage: BTreeMap::new(),
             blocked: BTreeSet::new(),
             reports: Vec::new(),
+            seen: Vec::new(),
             gone_codes: VecDeque::new(),
             codes: HashMap::new(),
             next_sweep: 0,
@@ -582,6 +590,7 @@ impl Store {
         store.scan(&dir);
         store.blocked = store.read_list::<String>(BLOCKED).iter().filter_map(|s| s.parse().ok()).map(ip_key).collect();
         store.reports = store.read_list(REPORTS);
+        store.seen = store.read_list(people::SEEN);
         Ok(Some(store))
     }
 

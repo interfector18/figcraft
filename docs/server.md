@@ -505,6 +505,7 @@ are errors):
 | `team_publish` | false | Everyone who reaches the server publishes without the key, straight to the team list, and those files never expire ([a workspace for the team](#a-workspace-for-the-team)); needs `team_files = "edit"`, refused with `open_publish` |
 | `web_url` | (none) | Where your browser build is served (`https://figcraft.example.com/app/`): the team list's browser links and [embed codes](#embedding-a-file-in-another-page) point there |
 | `people_access` | false | Let people into files by name ([behind a sign-in proxy](#behind-a-sign-in-proxy)); needs `trust_remote_user`, not with `team_files` |
+| `people_admins` | (empty) | With `people_access`: the proxy's group whose people manage every file and the server from the app, as with the key |
 | `trust_remote_user` | false | Believe the trusted proxy's `Remote-User` and `Remote-Name` headers ([behind a sign-in proxy](#behind-a-sign-in-proxy)); needs `trusted_proxy` |
 
 Each key can also come from the environment, as `FIGCRAFT_SERVER_` and the key in capitals
@@ -638,7 +639,7 @@ server's machine, through an SSH tunnel) go on as before.
   `team_files`), the operator lets a person or a group (the proxy's `Remote-Groups`) into a file:
 
   ```sh
-  figcraft-server people grant FILE user:bea --access edit
+  figcraft-server people grant FILE user:bea --access edit --share
   figcraft-server people grant FILE group:clients --access view
   figcraft-server people list FILE
   figcraft-server people revoke FILE user:bea
@@ -651,8 +652,16 @@ server's machine, through an SSH tunnel) go on as before.
   someone's access away, or lowering it, revokes the file's team links: whoever is in the file
   with one reconnects from the list and is let in again by what they have now. Share links keep
   working as before for anyone who reaches the server.
-- **What it doesn't do yet.** Comments still carry the author name the app writes, and only the
-  operator lets people in (with the key, from the command line).
+- **Sharing without the key.** On such a server anyone the proxy names may publish a file without
+  the key; they are let into it with edit access and may let others in (`share`, `--share` above).
+  Whoever may share a file changes who is let in over the hosting connection (`Admin::Access`,
+  `Admin::SetAccess`); people let in without it see the list but can't change it. The server
+  remembers everyone it has seen signed in, with their groups, in `people-seen.json`, and hands the
+  list to signed-in people to pick from (`Admin::Directory`); `Admin::Whoami` tells a person who
+  the proxy says they are. People in the `people_admins` group may share every file, and may send
+  any request the key allows.
+- **What it doesn't do yet.** The server doesn't check the author name in comments (the app
+  writes the signed-in name).
 
 ## Running a public server
 

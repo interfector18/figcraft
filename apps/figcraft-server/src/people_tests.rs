@@ -83,7 +83,7 @@ fn cli(cfg: &Config, command: Command) -> Result<String, String> {
 }
 
 fn grant(cfg: &Config, file: &str, who: &str, access: Option<Access>) {
-    cli(cfg, Command::Grant { file: file.into(), who: who.into(), access }).unwrap();
+    cli(cfg, Command::Grant { file: file.into(), who: who.into(), access, share: false }).unwrap();
 }
 
 #[test]

@@ -822,6 +822,20 @@ pub enum Admin {
     /// With the server key: let `who` (`user:<name>` or `group:<name>`) into `file` with `access`,
     /// or no longer (`None`). Servers older than this request can't read it.
     Grant { file: String, who: String, access: Option<Access> },
+    /// On a hosting connection a sign-in proxy named: who the proxy says this is
+    /// ([`AdminReply::You`]). Servers older than this request can't read it.
+    Whoami,
+    /// Who is let into `file` by name, for someone who may share it or may open it
+    /// ([`AdminReply::Access`]). On a hosting connection a sign-in proxy named, or with the server
+    /// key. Servers older than this request can't read it.
+    Access { file: String },
+    /// Let `who` (`user:<name>` or `group:<name>`) into `file` with `access`, or no longer
+    /// (`None`); `share`: they may let others in too. For someone who may share `file`, or with
+    /// the server key. Servers older than this request can't read it.
+    SetAccess { file: String, who: String, access: Option<Access>, share: bool },
+    /// The people this server has seen signed in and the groups they are in, to pick from when
+    /// letting someone in ([`AdminReply::Directory`]). Servers older than this request can't read it.
+    Directory,
 }
 
 impl Admin {
@@ -1076,6 +1090,46 @@ pub enum AdminReply {
     ReadyWith(Vec<String>),
     /// The answer to [`Admin::People`]: `(who, access)` for each person or group let in by name.
     People(Vec<(String, Access)>),
+    /// The answer to [`Admin::Whoami`]: the sign-in proxy's name for this person (`user`), the name
+    /// shown (`name`), their groups, and whether they may manage every file (`admin`).
+    You {
+        user: String,
+        name: String,
+        groups: Vec<String>,
+        admin: bool,
+    },
+    /// The answer to [`Admin::Access`]: whether the asker may change who is let in (`share`), and
+    /// each person or group let in.
+    Access {
+        share: bool,
+        grants: Vec<AccessGrant>,
+    },
+    /// The answer to [`Admin::Directory`].
+    Directory {
+        people: Vec<KnownPerson>,
+        groups: Vec<String>,
+    },
+}
+
+/// A person or group let into a file by name ([`AdminReply::Access`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccessGrant {
+    /// `user:<name>` or `group:<name>`.
+    pub who: String,
+    pub access: Access,
+    /// They may let others in too.
+    pub share: bool,
+    /// The name shown for a person the server has seen signed in (empty otherwise).
+    pub name: String,
+}
+
+/// Someone a server has seen signed in ([`AdminReply::Directory`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KnownPerson {
+    pub user: String,
+    pub name: String,
+    /// When they were last seen (seconds since 1970, UTC).
+    pub seen: u64,
 }
 
 /// A file with what its operator moderates by.
