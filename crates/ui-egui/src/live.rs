@@ -1691,7 +1691,9 @@ pub fn publish_dialog(app: &mut FigApp, ctx: &egui::Context) {
     let keyed = has_key(&address);
     let info = form.info.as_ref().filter(|(at, _)| *at == address).map(|(_, v)| v.clone());
     let asking = app.session.waiting_for(SERVER_INFO);
-    let open_server = info.as_ref().is_some_and(|v| v["open"] == true);
+    // Signed in on a server that lets people in by name: they publish without the key.
+    let signed_in = app.session.team().filter(|t| figcraft_engine::online::same_server(&t.server, &address)).and_then(|t| t.me.clone());
+    let open_server = signed_in.is_some() || info.as_ref().is_some_and(|v| v["open"] == true);
     // A first look at an address already filled in.
     ask |= focus && !address.is_empty() && !keyed && info.is_none();
     crate::dialogs::window(tr("Publish to server"), ctx).id(egui::Id::unique("Publish to server")).open(&mut open).show(ctx, |ui| {
@@ -1721,6 +1723,14 @@ pub fn publish_dialog(app: &mut FigApp, ctx: &egui::Context) {
         ask |= left;
         match &info {
             _ if keyed => widgets::label(ui, tr("Publishing with the server's key."), t.text_secondary),
+            _ if signed_in.is_some() => {
+                let name = signed_in.as_ref().map_or("", |m| if m.name.is_empty() { m.user.as_str() } else { m.name.as_str() });
+                widgets::label(
+                    ui,
+                    &trf("Signed in as {name}: only you can open the file until you let others in from Share.", &[("name", &name)]),
+                    t.success,
+                );
+            }
             _ if asking => widgets::label(ui, tr("Asking the server…"), t.text_secondary),
             Some(v) if open_server => {
                 widgets::label(ui, tr("This server is open to the public: no key needed."), t.success);

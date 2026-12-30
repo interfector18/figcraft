@@ -42,6 +42,8 @@ pub(crate) struct Script {
     copied: Vec<String>,
     /// The team list the server keeps (its browser build's address and files), if any.
     team: Option<(String, Vec<TeamFile>)>,
+    /// Who the server's sign-in names you (user, name), on a server that lets people in by name.
+    me: Option<(String, String)>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Script>>;
@@ -131,6 +133,10 @@ impl LiveLink for Link {
             Some(Admin::Team) => match s.team.clone() {
                 Some((web, files)) => AdminReply::Team { web, files },
                 None => AdminReply::Failed { reason: "this server keeps no team list".into() },
+            },
+            Some(Admin::Whoami) => match s.me.clone() {
+                Some((user, name)) => AdminReply::You { user, name, groups: vec![], admin: false },
+                None => AdminReply::Failed { reason: "no sign-in proxy named you on this connection".into() },
             },
             _ => AdminReply::Done,
         };
@@ -468,7 +474,8 @@ fn the_team_list_of_the_preferences_server_shows_and_a_row_joins_its_file() {
     let (mut h, script) = team_harness(Some((web.into(), files)));
     let shapes = open(&mut h);
     let asked: Vec<(String, Option<Admin>)> = script.lock().unwrap().asked.clone();
-    assert_eq!(asked, [(SERVER.to_string(), Some(Admin::Team))], "only the team list of the Preferences server is asked");
+    let only = [(SERVER.to_string(), Some(Admin::Team)), (SERVER.to_string(), Some(Admin::Whoami))];
+    assert_eq!(asked, only, "only the Preferences server is asked: its team list, then who you are there");
     for t in [
         "Nothing online yet. Use Share on a file to put it online and it is listed here.",
         "Shared by your team on share.example",
@@ -494,6 +501,28 @@ fn the_team_list_of_the_preferences_server_shows_and_a_row_joins_its_file() {
     let shapes = h.frames(1);
     click(&mut h, &shapes, "Homepage");
     assert_eq!(script.lock().unwrap().joined, [format!("figcraft://join?server={SERVER}&file=t1&team=1")]);
+}
+
+#[test]
+fn signed_in_on_a_server_that_lets_people_in_by_name_the_list_is_yours() {
+    let files = vec![team_file("t1", "Homepage", 0, Access::Comment)];
+    let (mut h, script) = team_harness(Some((String::new(), files)));
+    script.lock().unwrap().me = Some(("bea".into(), "Bea".into()));
+    let shapes = open(&mut h);
+    for t in [
+        "Shared with you on share.example",
+        "The files you or your groups are let into. Whoever can share a file lets others in from its Share menu.",
+        "Publish the open file here…",
+        "Homepage",
+    ] {
+        assert!(has_text(&shapes, t), "the section shows {t:?}: {:?}", texts(&shapes).iter().map(|t| t.0.clone()).collect::<Vec<_>>());
+    }
+    assert!(!has_text(&shapes, "Shared by your team on share.example"));
+    assert_eq!(h.app.inspect()["online"]["team"]["me"], json!({"user": "bea", "name": "Bea", "admin": false}));
+    // Nobody let them into anything yet.
+    let (mut h, script) = team_harness(Some((String::new(), vec![])));
+    script.lock().unwrap().me = Some(("bea".into(), "Bea".into()));
+    assert!(has_text(&open(&mut h), "Nobody has let you into a file here yet."));
 }
 
 #[test]

@@ -44,6 +44,18 @@ pub enum TeamList {
 pub struct Team {
     pub server: String,
     pub list: TeamList,
+    /// Who the server's sign-in proxy says you are, on a server that lets people in by name: then
+    /// the list is the files you are let into (`None`: anyone who reaches it sees the list).
+    pub me: Option<Me>,
+}
+
+/// You, as a server's sign-in proxy names you ([`Team::me`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Me {
+    pub user: String,
+    pub name: String,
+    /// You may manage every file on the server.
+    pub admin: bool,
 }
 
 /// The link that opens `file` of the team list on `server` (no secret in it).
@@ -115,7 +127,23 @@ impl Session {
             NetReply::Hosting(Err(why)) => TeamList::Offline(why),
             _ => TeamList::None,
         };
-        self.live.team = Some(Team { server, list });
+        // A server that lets people in by name says who you are; any other refuses (or can't read
+        // the question): then the list is everyone's.
+        let me = match &list {
+            TeamList::Files { .. } => {
+                let req = NetRequest::Hosting { server: server.clone(), file: String::new(), owner: String::new(), req: Some(Admin::Whoami) };
+                match self.net(req) {
+                    Err(crate::EngineError::Waiting) => return Err(crate::EngineError::Waiting),
+                    Ok((NetReply::Hosting(Ok((_, Some(AdminReply::You { user, name, admin, .. })))), _)) => {
+                        let clean = |s: &str| s.trim().chars().filter(|c| !c.is_control()).take(128).collect::<String>();
+                        Some(Me { user: clean(&user), name: clean(&name), admin })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        self.live.team = Some(Team { server, list, me });
         Ok(())
     }
 
@@ -147,6 +175,7 @@ impl Session {
                 })
             })
             .collect();
-        json!({"server": t.server, "host": server_host(&t.server), "state": state, "reason": reason, "web": web, "files": files})
+        let me = t.me.as_ref().map(|m| json!({"user": m.user, "name": m.name, "admin": m.admin}));
+        json!({"server": t.server, "host": server_host(&t.server), "state": state, "reason": reason, "web": web, "files": files, "me": me})
     }
 }

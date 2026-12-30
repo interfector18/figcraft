@@ -258,12 +258,36 @@ fn team_section(app: &mut FigApp, ui: &mut Ui, t: &Tokens, team: &Team) {
         TeamList::Offline(_) => ("", &[][..]),
     };
     ui.add_space(14.0);
-    ui.label(egui::RichText::new(trf("Shared by your team on {server}", &[("server", &host)])).font(semibold(14.0)).color(t.text));
+    // On a server that lets people in by name, the list is the files you are let into.
+    let me = team.me.as_ref();
+    let heading = if me.is_some() {
+        trf("Shared with you on {server}", &[("server", &host)])
+    } else {
+        trf("Shared by your team on {server}", &[("server", &host)])
+    };
+    ui.label(egui::RichText::new(heading).font(semibold(14.0)).color(t.text));
+    if me.is_some() {
+        let has_doc = app.session.doc().is_ok();
+        let publish = widgets::button(ui, tr("Publish the open file here…"), false, has_doc).on_hover_text(if has_doc {
+            tr("Only you can open it until you let others in from Share")
+        } else {
+            tr("Open a file first")
+        });
+        if publish.clicked() {
+            crate::live::open_publish_to(app, team.server.clone(), "");
+        }
+    }
     match &team.list {
         TeamList::Offline(_) => widgets::label(ui, &trf("Couldn't reach {server} for its team list.", &[("server", &host)]), t.danger),
+        _ if files.is_empty() && me.is_some() => widgets::label(ui, tr("Nobody has let you into a file here yet."), t.text_secondary),
         _ if files.is_empty() => widgets::label(ui, tr("Nobody shares a file there now."), t.text_secondary),
         _ => {
-            widgets::label(ui, tr("Everyone who reaches this server can open these files while they are shared."), t.text_secondary);
+            let note = if me.is_some() {
+                tr("The files you or your groups are let into. Whoever can share a file lets others in from its Share menu.")
+            } else {
+                tr("Everyone who reaches this server can open these files while they are shared.")
+            };
+            widgets::label(ui, note, t.text_secondary);
             for f in files {
                 team_row(app, ui, t, &team.server, web, f);
             }
@@ -431,6 +455,7 @@ pub fn inspect(app: &FigApp) -> Value {
         TeamList::Files { files, .. } => json!({
             "state": "listed",
             "files": files.iter().map(|f| json!({"file": f.file, "name": f.name, "detail": team_detail(f)})).collect::<Vec<_>>(),
+            "me": team.me.as_ref().map(|m| json!({"user": m.user, "name": m.name, "admin": m.admin})),
         }),
         TeamList::None => json!({"state": "none", "files": []}),
         TeamList::Offline(_) => json!({"state": "offline", "files": []}),
