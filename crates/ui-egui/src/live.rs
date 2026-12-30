@@ -32,6 +32,7 @@ use crate::theme::{ACCENT, Tokens, regular, semibold};
 use crate::widgets;
 
 pub mod agent;
+pub mod people;
 
 /// In the browser: what joining needs (a page can't host, and https pages can't reach `ws://`).
 const BROWSER_NOTE: &str = tr_noop(
@@ -167,6 +168,9 @@ pub struct LiveUi {
     chat_seen: BTreeMap<u32, (String, f64)>,
     /// Your cursor chat (open when `Some`).
     pub chat: Option<ChatBox>,
+    /// The Share popover's people with access, for the open file on a server that lets people
+    /// in by name.
+    pub people: Option<people::PeoplePane>,
 }
 
 /// What the Publish to server dialog asks for.
@@ -844,6 +848,9 @@ pub fn share_popover(app: &mut FigApp, anchor: &egui::Response) {
                 (_, _, Some(share)) => share_ui(app, ui, &t, share),
                 (Status::Live, Some(Role::Host), _) => host_ui(app, ui),
                 _ => guest_ui(app, ui, &t),
+            }
+            if status == Status::Live {
+                people::section(app, ui, &t);
             }
         });
         ui.separator();
@@ -1816,6 +1823,7 @@ pub fn inspect(app: &FigApp) -> serde_json::Value {
         "chat": l.chat,
         "chats": l.chats,
         "chatBox": app.ui.live.chat.as_ref().map(|c| json!({"text": c.text, "editing": c.editing})),
+        "people": people::inspect(app),
         "cursorsShown": app.ui.live.shown(),
         "joinDialog": app.ui.live.join.is_some(),
         "joinField": app.ui.live.code,
