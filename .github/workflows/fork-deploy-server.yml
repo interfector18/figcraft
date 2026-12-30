@@ -1,8 +1,9 @@
-# Fork only: test and build figcraft-server from the `accounts` branch, then hand the binary to a
-# deploy host over SSH. Everything about the host comes from repository secrets:
+# Fork only: test and build figcraft-server and the browser build from the `accounts` branch, then
+# hand each to a deploy host over SSH (`server` or `web` as the SSH command). Everything about the
+# host comes from repository secrets:
 #   DEPLOY_HOST         host name or address
-#   DEPLOY_USER         SSH user (its key runs a forced command that installs stdin as the binary,
-#                       restarts the service and rolls back if the health check fails)
+#   DEPLOY_USER         SSH user (its key runs a forced command that installs stdin: the binary,
+#                       restarted and rolled back if the health check fails, or the web zip)
 #   DEPLOY_SSH_KEY      private key for that user
 #   DEPLOY_KNOWN_HOSTS  the host's known_hosts line(s)
 name: Fork deploy server
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: fork-deploy-server
+  group: fork-deploy
   cancel-in-progress: false
 
 permissions:
@@ -47,4 +48,56 @@ jobs:
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
-            "$DEPLOY_USER@$DEPLOY_HOST" < target/release/figcraft-server
+            "$DEPLOY_USER@$DEPLOY_HOST" server < target/release/figcraft-server
+
+  web:
+    if: github.repository != 'storytold/figcraft'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The browser has no system fonts: the web build embeds craft-fonts (upstream's pin).
+      CRAFT_FONTS_REF: 24784f1552471dad877558495d2f3acfc50430c5
+      TRUNK_VERSION: v0.22.3
+      TRUNK_SHA256: 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: storytold/craft-fonts
+          ref: ${{ env.CRAFT_FONTS_REF }}
+          path: craft-fonts
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: web
+      - name: Install trunk
+        run: |
+          set -eu
+          curl -fsSLo /tmp/trunk.tgz "https://github.com/trunk-rs/trunk/releases/download/$TRUNK_VERSION/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$TRUNK_SHA256  /tmp/trunk.tgz" | sha256sum -c
+          sudo tar xzf /tmp/trunk.tgz -C /usr/local/bin trunk
+          trunk --version
+      - name: Build
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+          DIST: ${{ github.workspace }}/dist/release
+        run: packaging/web/package.sh
+      - name: Deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" web < dist/release/figcraft-web-*.zip
